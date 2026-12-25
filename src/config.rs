@@ -153,6 +153,8 @@ fn parse_config_file(
 
     let mut sensors = Vec::new();
     for (section, properties) in &file {
+        // The NixOS module writes TOML, which quotes section names that contain spaces.
+        let section = section.map(|s| s.trim_matches('"'));
         if let Some(name) = section.and_then(|s| s.strip_prefix(SENSOR_PREFIX)) {
             sensors.push(SensorConfig {
                 name: name.to_owned(),
@@ -208,26 +210,52 @@ mod tests {
     use super::*;
 
     const FAN: &str =
-        "[Fan1]\nlow_temp=55\nhigh_temp=80\nspeed_curve=linear\nalways_full_speed=false\n";
+        "[Fan1]\nlow_temp=55\nhigh_temp=80\nspeed_curve=exponential\nalways_full_speed=true\n";
 
     fn parse(file: &str) -> Result<(Vec<FanConfig>, Vec<SensorConfig>)> {
         parse_config_file(file, NonZeroUsize::MIN)
     }
 
-    #[test]
-    fn sensors_are_optional() {
-        let (fans, sensors) = parse(FAN).unwrap();
-        assert_eq!(fans.len(), 1);
-        assert!(sensors.is_empty());
+    fn curve(shape: SpeedCurve) -> Curve {
+        Curve {
+            low_temp: 40,
+            high_temp: 44,
+            shape,
+        }
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
     }
 
     #[test]
-    fn sensor_sections_are_parsed() {
+    fn config_without_sensors_configures_only_fans() {
+        let (fans, sensors) = parse(FAN).unwrap();
+        assert!(sensors.is_empty());
+        assert_eq!(fans[0].curve.low_temp, 55);
+        assert_eq!(fans[0].curve.high_temp, 80);
+        assert!(matches!(fans[0].curve.shape, SpeedCurve::Exponential));
+        assert!(fans[0].always_full_speed);
+    }
+
+    #[test]
+    fn sensor_section_configures_a_sensor() {
         let file = format!("{FAN}[Sensor_Ts1S]\nlow_temp=40\nhigh_temp=44\nspeed_curve=linear\n");
         let (_, sensors) = parse(&file).unwrap();
         assert_eq!(sensors.len(), 1);
         assert_eq!(sensors[0].name, "Ts1S");
+        assert_eq!(sensors[0].curve.low_temp, 40);
         assert_eq!(sensors[0].curve.high_temp, 44);
+        assert!(matches!(sensors[0].curve.shape, SpeedCurve::Linear));
+    }
+
+    #[test]
+    fn quoted_sensor_section_configures_a_sensor() {
+        let file = format!(
+            "{FAN}[\"Sensor_Package id 0\"]\nlow_temp=40\nhigh_temp=44\nspeed_curve=\"linear\"\n"
+        );
+        let (_, sensors) = parse(&file).unwrap();
+        assert_eq!(sensors[0].name, "Package id 0");
     }
 
     #[test]
@@ -240,21 +268,20 @@ mod tests {
     }
 
     #[test]
-    fn every_curve_stays_within_its_range() {
-        for shape in [
-            SpeedCurve::Linear,
-            SpeedCurve::Exponential,
-            SpeedCurve::Logarithmic,
+    fn speed_rises_from_low_temp_to_high_temp() {
+        for (shape, middle) in [
+            (SpeedCurve::Linear, 0.5),
+            (SpeedCurve::Exponential, 0.125),
+            (SpeedCurve::Logarithmic, 0.5),
         ] {
-            let curve = Curve {
-                low_temp: 40,
-                high_temp: 44,
-                shape,
-            };
-            for tenths in 380..=460 {
-                let fraction = curve.speed_fraction(tenths as f32 / 10.0);
-                assert!((0.0..=1.0).contains(&fraction), "{shape} {tenths}");
-            }
+            assert_close(curve(shape).speed_fraction(40.0), 0.0);
+            assert_close(curve(shape).speed_fraction(42.0), middle);
+            assert_close(curve(shape).speed_fraction(44.0), 1.0);
         }
+    }
+
+    #[test]
+    fn logarithmic_curve_starts_at_the_minimum_speed() {
+        assert_close(curve(SpeedCurve::Logarithmic).speed_fraction(40.5), 0.0);
     }
 }

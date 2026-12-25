@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     config::{Curve, SensorConfig},
-    error::{Error, Result},
+    error::Result,
     read_millidegrees,
 };
 
@@ -16,16 +16,17 @@ pub struct Sensor {
 
 impl Sensor {
     fn speed_fraction(&mut self, temp_buf: &mut String) -> f32 {
-        match read_millidegrees(&mut self.file, temp_buf) {
+        match read_millidegrees::<i32>(&mut self.file, temp_buf) {
             Ok(temp) => {
                 self.failing = false;
-                // Tenths of a degree keep sensor noise from causing a fan write on every poll.
-                let tenths = (temp as f32 / 100.0).round();
-                self.curve.speed_fraction(tenths / 10.0)
+                // Rounded to 0.1 °C, so that noise does not defeat the unchanged-input check in
+                // start_temp_loop.
+                let degrees = (temp as f32 / 100.0).round() / 10.0;
+                self.curve.speed_fraction(degrees)
             }
             Err(err) => {
                 if !self.failing {
-                    eprintln!("Ignoring sensor {}: {err}", self.name);
+                    eprintln!("Ignoring sensor {} until it recovers: {err:?}", self.name);
                 }
                 self.failing = true;
                 0.0
@@ -51,14 +52,22 @@ fn label_matches(label: &str, name: &str) -> bool {
 }
 
 fn find_input(hwmon_root: &Path, name: &str) -> Result<Option<PathBuf>> {
-    let pattern = hwmon_root.join("hwmon*/temp*_label");
-    Ok(glob::glob(&pattern.to_string_lossy())?
-        .filter_map(std::result::Result::ok)
-        .find(|path| std::fs::read_to_string(path).is_ok_and(|label| label_matches(&label, name)))
-        .map(|path| {
+    // applesmc keeps its sensors on the parent device
+    for pattern in ["hwmon*/temp*_label", "hwmon*/device/temp*_label"] {
+        let label_path = glob::glob(&hwmon_root.join(pattern).to_string_lossy())?
+            .filter_map(std::result::Result::ok)
+            .find(|path| {
+                std::fs::read_to_string(path).is_ok_and(|label| label_matches(&label, name))
+            });
+        if let Some(path) = label_path {
             let file_name = path.file_name().unwrap().to_string_lossy();
-            path.with_file_name(file_name.replace("_label", "_input"))
-        }))
+            return Ok(Some(
+                path.with_file_name(file_name.replace("_label", "_input")),
+            ));
+        }
+    }
+
+    Ok(None)
 }
 
 pub fn open_sensors(configs: Vec<SensorConfig>) -> Result<Vec<Sensor>> {
@@ -73,14 +82,18 @@ fn open_sensors_in(hwmon_root: &Path, configs: Vec<SensorConfig>) -> Result<Vec<
             continue;
         };
 
-        let file = std::fs::File::open(&path).map_err(Error::TempRead)?;
-        println!("Found sensor: {name} at {}, {curve:?}", path.display());
-        sensors.push(Sensor {
-            name,
-            file,
-            curve,
-            failing: false,
-        });
+        match std::fs::File::open(&path) {
+            Ok(file) => {
+                println!("Found sensor: {name} at {}, {curve:?}", path.display());
+                sensors.push(Sensor {
+                    name,
+                    file,
+                    curve,
+                    failing: false,
+                });
+            }
+            Err(err) => eprintln!("Unable to open sensor {name}, ignoring it: {err}"),
+        }
     }
 
     Ok(sensors)
@@ -91,43 +104,58 @@ mod tests {
     use super::*;
     use crate::config::SpeedCurve;
 
-    fn config(name: &str) -> SensorConfig {
-        SensorConfig {
-            name: name.to_owned(),
-            curve: Curve {
-                low_temp: 40,
-                high_temp: 44,
-                shape: SpeedCurve::Linear,
-            },
+    struct Hwmon(PathBuf);
+
+    impl Hwmon {
+        fn new(test: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("t2fanrd-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            Self(root)
+        }
+
+        fn write(&self, input: &str, label: &str, temp: &str) {
+            let input = self.0.join(input);
+            std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+            let label_file = input.to_string_lossy().replace("_input", "_label");
+            std::fs::write(label_file, format!("{label}\n")).unwrap();
+            std::fs::write(input, format!("{temp}\n")).unwrap();
+        }
+
+        fn open(&self, names: &[&str]) -> Vec<Sensor> {
+            let configs = names.iter().map(|name| SensorConfig {
+                name: (*name).to_owned(),
+                curve: Curve {
+                    low_temp: 40,
+                    high_temp: 44,
+                    shape: SpeedCurve::Linear,
+                },
+            });
+            open_sensors_in(&self.0, configs.collect()).unwrap()
         }
     }
 
-    fn hwmon(test: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("t2fanrd-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let hwmon = root.join("hwmon3");
-        std::fs::create_dir_all(&hwmon).unwrap();
-        for (n, label, temp) in [
-            (1, "Battery Temperature (TB0T)", "42000"),
-            (2, "Synthetic Top Skin Temperature (Ts1S)", "43000"),
-        ] {
-            std::fs::write(hwmon.join(format!("temp{n}_label")), format!("{label}\n")).unwrap();
-            std::fs::write(hwmon.join(format!("temp{n}_input")), format!("{temp}\n")).unwrap();
+    impl Drop for Hwmon {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
-        root
     }
+
+    fn assert_fraction(sensors: &mut [Sensor], expected: f32) {
+        let actual = highest_speed_fraction(sensors, &mut String::new());
+        assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
+    }
+
+    const BATTERY: &str = "Battery Temperature (TB0T)";
+    const CASE: &str = "Synthetic Top Skin Temperature (Ts1S)";
 
     #[test]
-    fn label_matches_smc_key_or_whole_label() {
+    fn sensor_is_named_by_its_smc_key_or_whole_label() {
         assert!(label_matches(
             "Synthetic Top Skin Temperature (Ts1S)\n",
             "Ts1S"
         ));
         assert!(label_matches("Package id 0\n", "Package id 0"));
-        assert!(!label_matches(
-            "Synthetic Top Skin Temperature (Ts1S)",
-            "s1S"
-        ));
+        assert!(!label_matches(CASE, "s1S"));
         assert!(!label_matches(
             "Synthetic Bottom Skin Temperature (Ts0S)",
             "Ts1S"
@@ -135,15 +163,37 @@ mod tests {
     }
 
     #[test]
-    fn highest_curve_wins_and_missing_or_unreadable_sensors_are_skipped() {
-        let root = hwmon("demand");
-        let configs = vec![config("TB0T"), config("Ts1S"), config("Nope")];
-        let mut sensors = open_sensors_in(&root, configs).unwrap();
-        assert_eq!(sensors.len(), 2);
-        assert!((highest_speed_fraction(&mut sensors, &mut String::new()) - 0.75).abs() < 1e-6);
+    fn hottest_sensor_sets_the_speed() {
+        let hwmon = Hwmon::new("hottest");
+        hwmon.write("hwmon3/temp1_input", CASE, "42540");
+        hwmon.write("hwmon3/temp2_input", BATTERY, "41000");
+        assert_fraction(&mut hwmon.open(&["Ts1S", "TB0T"]), 0.625);
+    }
 
-        std::fs::write(root.join("hwmon3/temp2_input"), "garbage").unwrap();
-        assert!((highest_speed_fraction(&mut sensors, &mut String::new()) - 0.5).abs() < 1e-6);
-        std::fs::remove_dir_all(root).unwrap();
+    #[test]
+    fn applesmc_sensor_is_found_on_the_parent_device() {
+        let hwmon = Hwmon::new("applesmc");
+        hwmon.write("hwmon3/device/temp1_input", "Ts1S", "42000");
+        assert_fraction(&mut hwmon.open(&["Ts1S"]), 0.5);
+    }
+
+    #[test]
+    fn sensor_the_machine_lacks_is_ignored() {
+        let hwmon = Hwmon::new("missing");
+        hwmon.write("hwmon3/temp1_input", CASE, "42000");
+        assert_fraction(&mut hwmon.open(&["Nope", "Ts1S"]), 0.5);
+    }
+
+    #[test]
+    fn unreadable_sensor_is_ignored_until_it_recovers() {
+        let hwmon = Hwmon::new("unreadable");
+        hwmon.write("hwmon3/temp1_input", CASE, "43000");
+        hwmon.write("hwmon3/temp2_input", BATTERY, "41000");
+        let mut sensors = hwmon.open(&["Ts1S", "TB0T"]);
+
+        hwmon.write("hwmon3/temp1_input", CASE, "garbage");
+        assert_fraction(&mut sensors, 0.25);
+        hwmon.write("hwmon3/temp1_input", CASE, "43000");
+        assert_fraction(&mut sensors, 0.75);
     }
 }

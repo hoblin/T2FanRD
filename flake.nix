@@ -80,6 +80,10 @@
                   speed_curve = "linear";
                   always_full_speed = false;
                 };
+                Sensor_Ts1S = {
+                  low_temp = 40;
+                  high_temp = 44;
+                };
               };'';
             };
           };

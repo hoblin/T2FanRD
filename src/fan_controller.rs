@@ -102,9 +102,8 @@ mod tests {
     use super::*;
     use crate::config::{Curve, SpeedCurve};
 
-    #[test]
-    fn hottest_source_sets_the_speed() {
-        let fan = FanController {
+    fn fan(always_full_speed: bool) -> FanController {
+        FanController {
             manual_file: None,
             output_file: std::fs::File::open("/dev/null").unwrap(),
             config: FanConfig {
@@ -113,12 +112,21 @@ mod tests {
                     high_temp: 80,
                     shape: SpeedCurve::Linear,
                 },
-                always_full_speed: false,
+                always_full_speed,
             },
             min_speed: 1250,
             max_speed: 6250,
-        };
+        }
+    }
 
+    #[test]
+    fn fan_that_is_always_at_full_speed_ignores_temperatures() {
+        assert_eq!(fan(true).calc_speed(20, 0.0), 6250);
+    }
+
+    #[test]
+    fn hottest_source_sets_the_speed() {
+        let fan = fan(false);
         assert_eq!(fan.calc_speed(50, 0.0), 1250);
         assert_eq!(fan.calc_speed(50, 0.5), 3750);
         assert_eq!(fan.calc_speed(80, 0.5), 6250);

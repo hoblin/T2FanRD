@@ -11,8 +11,10 @@
 
 use std::{
     io::{ErrorKind, Read, Seek, Write},
+    num::ParseIntError,
     path::PathBuf,
     process::ExitCode,
+    str::FromStr,
     sync::{atomic::AtomicBool, Arc},
 };
 
@@ -127,7 +129,10 @@ fn check_pid_file() -> Result<()> {
     std::fs::write(PID_FILE, current_pid).map_err(Error::PidWrite)
 }
 
-fn read_millidegrees(temp_file: &mut std::fs::File, temp_buf: &mut String) -> Result<i32> {
+fn read_millidegrees<T: FromStr<Err = ParseIntError>>(
+    temp_file: &mut std::fs::File,
+    temp_buf: &mut String,
+) -> Result<T> {
     temp_buf.clear();
     temp_file
         .read_to_string(temp_buf)
@@ -139,7 +144,7 @@ fn read_millidegrees(temp_file: &mut std::fs::File, temp_buf: &mut String) -> Re
 }
 
 fn read_temp_file(temp_file: &mut std::fs::File, temp_buf: &mut String) -> Result<u8> {
-    read_millidegrees(temp_file, temp_buf).map(|t| (t / 1000) as u8)
+    read_millidegrees::<u32>(temp_file, temp_buf).map(|t| (t / 1000) as u8)
 }
 
 fn find_temp_file(temps: glob::Paths, temp_buf: &mut String) -> Option<std::fs::File> {
@@ -193,7 +198,7 @@ fn start_temp_loop(
     signal_hook::flag::register(SIGINT, cancellation_token.clone()).map_err(Error::Signal)?;
     signal_hook::flag::register(SIGTERM, cancellation_token.clone()).map_err(Error::Signal)?;
 
-    let mut last = None;
+    let mut last_inputs = None;
     let mut temps = ArrayDeque::<u8, 50, arraydeque::Wrapping>::new();
     let mut was_long_sleep = false;
     while !cancellation_token.load(std::sync::atomic::Ordering::Relaxed) {
@@ -220,11 +225,11 @@ fn start_temp_loop(
         let sum_temp: u16 = temps.iter().map(|t| *t as u16).sum();
         let mean_temp = sum_temp / (temps.len() as u16);
         let sensor_fraction = highest_speed_fraction(sensors, &mut temp_buffer);
-        if last == Some((mean_temp, sensor_fraction)) {
+        if last_inputs == Some((mean_temp, sensor_fraction)) {
             std::thread::sleep(std::time::Duration::from_secs(1));
             was_long_sleep = true;
         } else {
-            last = Some((mean_temp, sensor_fraction));
+            last_inputs = Some((mean_temp, sensor_fraction));
             for fan in fans {
                 fan.set_speed(fan.calc_speed(mean_temp as u8, sensor_fraction))?;
             }
