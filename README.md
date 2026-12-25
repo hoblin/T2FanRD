@@ -37,6 +37,25 @@ For `speed_curve`, there's three options.
 Here's an image to better explain this. (Red: linear, blue: exponential, green: logarithmic)
 ![Image of fan curve graphs](https://user-images.githubusercontent.com/39993457/233580720-cfdaba12-a2d8-430c-87a2-15209dcfec6d.png)
 
+#### Extra temperature sensors
+By default the fans follow the CPU and GPU. The case and the battery can stay hot while the CPU is cool, and on T2 Macs a hot case makes the SMC cut the CPU and GPU power budget.
+
+Add a `[Sensor_<name>]` section to make the fans follow another sensor too. It takes `low_temp`, `high_temp` and `speed_curve`. Every sensor has its own curve, applies to all fans, and the fans run at the highest speed any curve asks for.
+
+`<name>` is a hwmon label as shown by `sensors`, or just the SMC key at its end: `Ts1S` for `Synthetic Top Skin Temperature (Ts1S)`. A sensor that the machine does not have is ignored.
+
+```ini
+[Sensor_Ts1S]
+low_temp=40
+high_temp=44
+speed_curve=linear
+
+[Sensor_TB0T]
+low_temp=40
+high_temp=44
+speed_curve=linear
+```
+
 ### NixOS
 Find out how many fans you have (using lm_sensors for example, as in: `$ nix-shell -p lm_sensors --run "sensors | grep fan"`).
 

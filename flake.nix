@@ -64,7 +64,8 @@
               default = {};
               description = ''
                 An attribute set where each attribute is a fan to configure
-                with its settings.
+                with its settings, or an extra temperature sensor named
+                Sensor_<name>.
               '';
               example = lib.literalExample ''{
                 Fan1 = {
