@@ -83,7 +83,7 @@ impl FanController {
         Ok(())
     }
 
-    pub fn calc_speed(&self, temp: u8, sensor_fraction: f32) -> u32 {
+    pub fn calc_speed(&self, temp: u8, sensor_speed_fraction: f32) -> u32 {
         if self.config.always_full_speed {
             return self.max_speed;
         }
@@ -92,7 +92,7 @@ impl FanController {
             .config
             .curve
             .speed_fraction(temp as f32)
-            .max(sensor_fraction);
+            .max(sensor_speed_fraction);
         (fraction * (self.max_speed - self.min_speed) as f32) as u32 + self.min_speed
     }
 }

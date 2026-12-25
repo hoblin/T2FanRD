@@ -42,7 +42,7 @@ By default the fans follow the CPU and GPU. The case and the battery can stay ho
 
 A `[Sensor_<name>]` section makes the fans follow another sensor too. `low_temp`, `high_temp` and `speed_curve` are all required. The section applies to all fans. Each fan runs at the highest speed that its own curve or any sensor's curve asks for.
 
-`<name>` is a label shown by `sensors`, or just the SMC key at its end: `Ts1S` for `Synthetic Top Skin Temperature (Ts1S)`. Sensors are looked up when the daemon starts. One that is missing or stops reading is ignored, and the other sources keep driving the fans.
+`<name>` is a label shown by `sensors`, or just the SMC key at its end: `Ts1S` for `Synthetic Top Skin Temperature (Ts1S)`. If several sensors share a label, the first one is used. Sensors are looked up when the daemon starts. One that is missing or stops reading is ignored, and the other sources keep driving the fans.
 
 Readings are not averaged like the CPU and GPU ones, so use this for temperatures that change slowly.
 

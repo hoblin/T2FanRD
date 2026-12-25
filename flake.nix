@@ -43,7 +43,7 @@
                     type  = lib.types.int;
                     default = 75;
                     example = 80;
-                    description = "Temperature in Celsius that will trigger a higher fan speed.";
+                    description = "Temperature in Celsius that will trigger the maximum fan speed.";
                   };
 
                   speed_curve = lib.mkOption {

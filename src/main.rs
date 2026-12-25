@@ -224,14 +224,14 @@ fn start_temp_loop(
 
         let sum_temp: u16 = temps.iter().map(|t| *t as u16).sum();
         let mean_temp = sum_temp / (temps.len() as u16);
-        let sensor_fraction = highest_speed_fraction(sensors, &mut temp_buffer);
-        if last_inputs == Some((mean_temp, sensor_fraction)) {
+        let sensor_speed_fraction = highest_speed_fraction(sensors, &mut temp_buffer);
+        if last_inputs == Some((mean_temp, sensor_speed_fraction)) {
             std::thread::sleep(std::time::Duration::from_secs(1));
             was_long_sleep = true;
         } else {
-            last_inputs = Some((mean_temp, sensor_fraction));
+            last_inputs = Some((mean_temp, sensor_speed_fraction));
             for fan in fans {
-                fan.set_speed(fan.calc_speed(mean_temp as u8, sensor_fraction))?;
+                fan.set_speed(fan.calc_speed(mean_temp as u8, sensor_speed_fraction))?;
             }
 
             std::thread::sleep(std::time::Duration::from_millis(100));
