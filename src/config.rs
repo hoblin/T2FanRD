@@ -10,13 +10,13 @@ const CONFIG_FILE: &str = "./t2fand.conf";
 const CONFIG_FILE: &str = "/etc/t2fand.conf";
 
 #[derive(Clone, Copy, Debug)]
-pub enum SpeedCurve {
+pub enum CurveShape {
     Linear,
     Exponential,
     Logarithmic,
 }
 
-impl std::fmt::Display for SpeedCurve {
+impl std::fmt::Display for CurveShape {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Linear => f.write_str("linear"),
@@ -26,7 +26,7 @@ impl std::fmt::Display for SpeedCurve {
     }
 }
 
-impl FromStr for SpeedCurve {
+impl FromStr for CurveShape {
     type Err = ();
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
@@ -42,7 +42,7 @@ impl FromStr for SpeedCurve {
 pub struct Curve {
     pub low_temp: u8,
     pub high_temp: u8,
-    pub shape: SpeedCurve,
+    pub shape: CurveShape,
 }
 
 impl Curve {
@@ -59,9 +59,9 @@ impl Curve {
         let above_low = temp - low_temp;
         let range = high_temp - low_temp;
         match self.shape {
-            SpeedCurve::Linear => above_low / range,
-            SpeedCurve::Exponential => above_low.powi(3) / range.powi(3),
-            SpeedCurve::Logarithmic => above_low.log(range).max(0.0),
+            CurveShape::Linear => above_low / range,
+            CurveShape::Exponential => above_low.powi(3) / range.powi(3),
+            CurveShape::Logarithmic => above_low.log(range).max(0.0),
         }
     }
 }
@@ -99,7 +99,7 @@ impl Default for FanConfig {
             curve: Curve {
                 low_temp: 55,
                 high_temp: 75,
-                shape: SpeedCurve::Linear,
+                shape: CurveShape::Linear,
             },
             always_full_speed: false,
         }
@@ -136,6 +136,10 @@ impl TryFrom<&ini::Properties> for FanConfig {
     }
 }
 
+fn in_section(section: &str) -> impl FnOnce(Error) -> Error + '_ {
+    |err| Error::ConfigSection(section.to_owned(), Box::new(err))
+}
+
 fn parse_config_file(
     file_raw: &str,
     fan_count: NonZeroUsize,
@@ -144,21 +148,22 @@ fn parse_config_file(
     let mut configs = Vec::with_capacity(fan_count.get());
 
     for i in 1..=fan_count.get() {
+        let name = format!("Fan{i}");
         let section = file
-            .section(Some(format!("Fan{i}")))
+            .section(Some(&name))
             .ok_or(Error::MissingFanConfig(i))?;
 
-        configs.push(FanConfig::try_from(section)?);
+        configs.push(FanConfig::try_from(section).map_err(in_section(&name))?);
     }
 
     let mut sensors = Vec::new();
     for (section, properties) in &file {
         // The NixOS module writes TOML, which quotes section names that contain spaces.
-        let section = section.map(|s| s.trim_matches('"'));
-        if let Some(name) = section.and_then(|s| s.strip_prefix(SENSOR_PREFIX)) {
+        let section = section.unwrap_or_default().trim_matches('"');
+        if let Some(name) = section.strip_prefix(SENSOR_PREFIX) {
             sensors.push(SensorConfig {
                 name: name.to_owned(),
-                curve: Curve::try_from(properties)?,
+                curve: Curve::try_from(properties).map_err(in_section(section))?,
             });
         }
     }
@@ -216,7 +221,7 @@ mod tests {
         parse_config_file(file, NonZeroUsize::MIN)
     }
 
-    fn curve(shape: SpeedCurve) -> Curve {
+    fn curve(shape: CurveShape) -> Curve {
         Curve {
             low_temp: 40,
             high_temp: 44,
@@ -234,7 +239,7 @@ mod tests {
         assert!(sensors.is_empty());
         assert_eq!(fans[0].curve.low_temp, 55);
         assert_eq!(fans[0].curve.high_temp, 80);
-        assert!(matches!(fans[0].curve.shape, SpeedCurve::Exponential));
+        assert!(matches!(fans[0].curve.shape, CurveShape::Exponential));
         assert!(fans[0].always_full_speed);
     }
 
@@ -246,7 +251,7 @@ mod tests {
         assert_eq!(sensors[0].name, "Ts1S");
         assert_eq!(sensors[0].curve.low_temp, 40);
         assert_eq!(sensors[0].curve.high_temp, 44);
-        assert!(matches!(sensors[0].curve.shape, SpeedCurve::Linear));
+        assert!(matches!(sensors[0].curve.shape, CurveShape::Linear));
     }
 
     #[test]
@@ -259,20 +264,21 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_sensor_section_is_an_error() {
+    fn config_error_names_the_section() {
         let file = format!("{FAN}[Sensor_Ts1S]\nlow_temp=40\n");
-        assert!(matches!(
-            parse(&file),
-            Err(Error::MissingConfigValue("high_temp"))
-        ));
+        let err = parse(&file).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "Section [Sensor_Ts1S]: Missing high_temp in config file"
+        );
     }
 
     #[test]
     fn speed_rises_from_low_temp_to_high_temp() {
         for (shape, middle) in [
-            (SpeedCurve::Linear, 0.5),
-            (SpeedCurve::Exponential, 0.125),
-            (SpeedCurve::Logarithmic, 0.5),
+            (CurveShape::Linear, 0.5),
+            (CurveShape::Exponential, 0.125),
+            (CurveShape::Logarithmic, 0.5),
         ] {
             assert_close(curve(shape).speed_fraction(40.0), 0.0);
             assert_close(curve(shape).speed_fraction(42.0), middle);
@@ -281,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn logarithmic_curve_starts_at_the_minimum_speed() {
-        assert_close(curve(SpeedCurve::Logarithmic).speed_fraction(40.5), 0.0);
+    fn logarithmic_curve_stays_at_the_minimum_for_the_first_degree() {
+        assert_close(curve(CurveShape::Logarithmic).speed_fraction(40.5), 0.0);
     }
 }

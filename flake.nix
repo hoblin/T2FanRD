@@ -65,7 +65,9 @@
               description = ''
                 An attribute set where each attribute is a fan to configure
                 with its settings, or an extra temperature sensor named
-                Sensor_<name>.
+                Sensor_<name>. Set low_temp and high_temp for a sensor, the
+                defaults are meant for a CPU. always_full_speed has no effect
+                on a sensor.
               '';
               example = lib.literalExample ''{
                 Fan1 = {

@@ -295,3 +295,17 @@ fn real_main() -> Result<()> {
         (Ok(()), Ok(())) => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_cpu_or_gpu_reading_is_rejected() {
+        let path = std::env::temp_dir().join(format!("t2fanrd-negative-{}", std::process::id()));
+        std::fs::write(&path, "-5000\n").unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_temp_file(&mut file, &mut String::new()).is_err());
+    }
+}

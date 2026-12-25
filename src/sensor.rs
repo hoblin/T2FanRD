@@ -26,7 +26,10 @@ impl Sensor {
             }
             Err(err) => {
                 if !self.failing {
-                    eprintln!("Ignoring sensor {} until it recovers: {err:?}", self.name);
+                    eprintln!(
+                        "Sensor {} cannot be read, ignoring it for now: {err:?}",
+                        self.name
+                    );
                 }
                 self.failing = true;
                 0.0
@@ -55,7 +58,7 @@ fn find_input(hwmon_root: &Path, name: &str) -> Result<Option<PathBuf>> {
     // applesmc keeps its sensors on the parent device
     for pattern in ["hwmon*/temp*_label", "hwmon*/device/temp*_label"] {
         let label_path = glob::glob(&hwmon_root.join(pattern).to_string_lossy())?
-            .filter_map(std::result::Result::ok)
+            .filter_map(Result::ok)
             .find(|path| {
                 std::fs::read_to_string(path).is_ok_and(|label| label_matches(&label, name))
             });
@@ -78,7 +81,7 @@ fn open_sensors_in(hwmon_root: &Path, configs: Vec<SensorConfig>) -> Result<Vec<
     let mut sensors = Vec::with_capacity(configs.len());
     for SensorConfig { name, curve } in configs {
         let Some(path) = find_input(hwmon_root, &name)? else {
-            eprintln!("Sensor {name} is not present on this machine, ignoring it");
+            eprintln!("No temperature sensor labelled {name} found, ignoring it");
             continue;
         };
 
@@ -102,7 +105,7 @@ fn open_sensors_in(hwmon_root: &Path, configs: Vec<SensorConfig>) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SpeedCurve;
+    use crate::config::CurveShape;
 
     struct Hwmon(PathBuf);
 
@@ -127,7 +130,7 @@ mod tests {
                 curve: Curve {
                     low_temp: 40,
                     high_temp: 44,
-                    shape: SpeedCurve::Linear,
+                    shape: CurveShape::Linear,
                 },
             });
             open_sensors_in(&self.0, configs.collect()).unwrap()
@@ -163,9 +166,9 @@ mod tests {
     }
 
     #[test]
-    fn hottest_sensor_sets_the_speed() {
+    fn highest_requested_speed_wins() {
         let hwmon = Hwmon::new("hottest");
-        hwmon.write("hwmon3/temp1_input", CASE, "42540");
+        hwmon.write("hwmon3/temp1_input", CASE, "42500");
         hwmon.write("hwmon3/temp2_input", BATTERY, "41000");
         assert_fraction(&mut hwmon.open(&["Ts1S", "TB0T"]), 0.625);
     }
@@ -182,6 +185,22 @@ mod tests {
         let hwmon = Hwmon::new("missing");
         hwmon.write("hwmon3/temp1_input", CASE, "42000");
         assert_fraction(&mut hwmon.open(&["Nope", "Ts1S"]), 0.5);
+    }
+
+    #[test]
+    fn sensor_that_cannot_be_opened_is_ignored() {
+        let hwmon = Hwmon::new("unopenable");
+        hwmon.write("hwmon3/temp1_input", CASE, "42000");
+        hwmon.write("hwmon3/temp2_input", BATTERY, "43000");
+        std::fs::remove_file(hwmon.0.join("hwmon3/temp2_input")).unwrap();
+        assert_fraction(&mut hwmon.open(&["Ts1S", "TB0T"]), 0.5);
+    }
+
+    #[test]
+    fn drift_below_a_tenth_of_a_degree_keeps_the_speed() {
+        let hwmon = Hwmon::new("drift");
+        hwmon.write("hwmon3/temp1_input", CASE, "42040");
+        assert_fraction(&mut hwmon.open(&["Ts1S"]), 0.5);
     }
 
     #[test]

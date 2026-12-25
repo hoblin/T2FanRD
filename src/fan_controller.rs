@@ -100,7 +100,7 @@ impl FanController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Curve, SpeedCurve};
+    use crate::config::{Curve, CurveShape};
 
     fn fan(always_full_speed: bool) -> FanController {
         FanController {
@@ -110,7 +110,7 @@ mod tests {
                 curve: Curve {
                     low_temp: 55,
                     high_temp: 80,
-                    shape: SpeedCurve::Linear,
+                    shape: CurveShape::Linear,
                 },
                 always_full_speed,
             },
@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn hottest_source_sets_the_speed() {
+    fn highest_requested_speed_wins() {
         let fan = fan(false);
         assert_eq!(fan.calc_speed(50, 0.0), 1250);
         assert_eq!(fan.calc_speed(50, 0.5), 3750);
